@@ -1189,9 +1189,15 @@ function drawShapeOn(ctx, kind, x0,y0,x1,y1, col, opts){
 }
 
 /* ---------- remplissage (pot de peinture) ---------- */
-function floodFill(layer, px, py, col){
+function floodFill(layer, px, py, col, bounds){
   const dw=mainCanvas.width, dh=mainCanvas.height;
-  const sx=clamp(Math.floor(px*DPR),0,dw-1), sy=clamp(Math.floor(py*DPR),0,dh-1);
+  // confinement en pixels appareil (sélection active ou toile entière)
+  const bx0=clamp(Math.floor((bounds?bounds.x:0)*DPR),0,dw),
+        by0=clamp(Math.floor((bounds?bounds.y:0)*DPR),0,dh),
+        bx1=clamp(Math.ceil((bounds?bounds.x+bounds.w:S.W)*DPR),0,dw),
+        by1=clamp(Math.ceil((bounds?bounds.y+bounds.h:S.H)*DPR),0,dh);
+  if(bx1-bx0<1||by1-by0<1) return false;
+  const sx=clamp(Math.floor(px*DPR),bx0,bx1-1), sy=clamp(Math.floor(py*DPR),by0,by1-1);
   const id=layer.ctx.getImageData(0,0,dw,dh), d=id.data;
   const i0=(sy*dw+sx)*4, t=[d[i0],d[i0+1],d[i0+2],d[i0+3]];
   const [fr,fg,fb]=hsvToRgb(col.h,col.s,col.v), fa=Math.round(col.a*255);
@@ -1205,13 +1211,16 @@ function floodFill(layer, px, py, col){
       const idx=stack.pop(), x=idx%dw, y=(idx-x)/dw, i=idx*4;
       if(!match(i)) continue;
       paint(i);
-      if(x>0&&!seen[idx-1]){seen[idx-1]=1;stack.push(idx-1);}
-      if(x<dw-1&&!seen[idx+1]){seen[idx+1]=1;stack.push(idx+1);}
-      if(y>0&&!seen[idx-dw]){seen[idx-dw]=1;stack.push(idx-dw);}
-      if(y<dh-1&&!seen[idx+dw]){seen[idx+dw]=1;stack.push(idx+dw);}
+      if(x>bx0&&!seen[idx-1]){seen[idx-1]=1;stack.push(idx-1);}
+      if(x<bx1-1&&!seen[idx+1]){seen[idx+1]=1;stack.push(idx+1);}
+      if(y>by0&&!seen[idx-dw]){seen[idx-dw]=1;stack.push(idx-dw);}
+      if(y<by1-1&&!seen[idx+dw]){seen[idx+dw]=1;stack.push(idx+dw);}
     }
   } else {
-    for(let i=0;i<d.length;i+=4) if(match(i)) paint(i);
+    for(let y=by0;y<by1;y++){
+      let i=(y*dw+bx0)*4;
+      for(let x=bx0;x<bx1;x++,i+=4) if(match(i)) paint(i);
+    }
   }
   layer.ctx.putImageData(id,0,0);
   return true;
@@ -1398,11 +1407,15 @@ stage.addEventListener('pointerdown', e=>{
       toast(tgt==='c1'?'Couleur première capturée':'Couleur seconde capturée');
       break; }
     case 'fill': {
+      floatBake();
       const col=toolColor(e.button);
       const layer=S.active;
-      const before=snapRegion(layer.canvas,0,0,S.W,S.H);
-      if(floodFill(layer,p.x,p.y,col)){
-        const after=snapRegion(layer.canvas,0,0,S.W,S.H);
+      // le remplissage respecte la sélection active (comme le dégradé)
+      const b = S.sel ? {x:S.sel.x,y:S.sel.y,w:S.sel.w,h:S.sel.h} : {x:0,y:0,w:S.W,h:S.H};
+      if(p.x<b.x||p.y<b.y||p.x>b.x+b.w||p.y>b.y+b.h) break; // clic hors sélection : rien à faire
+      const before=snapRegion(layer.canvas,b.x,b.y,b.w,b.h);
+      if(floodFill(layer,p.x,p.y,col,b)){
+        const after=snapRegion(layer.canvas,b.x,b.y,b.w,b.h);
         pushHist({kind:'px',id:layer.id,before,after});
         addRecent(cssSolid(col)); composite();
       }
@@ -1412,7 +1425,7 @@ stage.addEventListener('pointerdown', e=>{
     case 'shape': {
       const q=snapPt(p);
       gesture.kind='shape'; gesture.data={x0:q.x,y0:q.y,x1:q.x,y1:q.y}; break; }
-    case 'text': openTextEdit(p); break;
+    case 'text': openTextEdit(p, e.button); break;
     case 'spray': {
       const col=toolColor(e.button);
       stroke={pts:[p],last:p,bbox:{x:p.x,y:p.y,w:0,h:0},color:col,eraser:false,size:S.spray.size,opacity:100,hardness:100,smooth:0,pressure:false};
@@ -1579,39 +1592,46 @@ function sprayTick(p){
 }
 
 /* ---------- outil texte ---------- */
-function openTextEdit(p){
+function openTextEdit(p, btn){
   if($('.text-edit')) $('.text-edit').blur();
+  const col={...toolColor(btn||0)};               // clic droit → couleur seconde
+  const fontStr=()=>`${S.text.italic?'italic ':''}${S.text.bold?'700':'400'} ${S.text.size}px ${S.text.fam==='Sora'?'Sora, sans-serif':S.text.fam}`;
   const ta=document.createElement('textarea');
   ta.className='text-edit';
-  ta.rows=1;
+  ta.rows=1; ta.wrap='off';                      // pas de retour auto : identique au rendu canvas
   ta.placeholder='Saisissez…';
-  const f=`${S.text.italic?'italic ':''}${S.text.bold?'700':'400'} ${S.text.size}px ${S.text.fam==='Sora'?'Sora, sans-serif':S.text.fam}`;
-  ta.style.cssText+=`;left:${p.x}px;top:${p.y-S.text.size*0.75}px;font:${f};color:${css(S.c1)}`;
+  ta.style.cssText=`left:${p.x}px;top:${p.y-S.text.size*0.75}px;font:${fontStr()};color:${css(col)};caret-color:${css(col)}`;
   ta.spellcheck=false;
   docwrap.appendChild(ta);
   ta.focus();
-  let cancelled=false;
-  const autoGrow=()=>{ ta.style.height='auto'; ta.style.height=ta.scrollHeight+'px'; ta.style.width=Math.max(140,ta.scrollWidth+14)+'px'; };
+  let cancelled=false, done=false;
+  const autoGrow=()=>{ ta.style.height='auto'; ta.style.height=ta.scrollHeight+'px'; ta.style.width=Math.max(140,ta.scrollWidth+16)+'px'; };
   ta.addEventListener('input',autoGrow);
   ta.addEventListener('keydown',ev=>{
     ev.stopPropagation();
     if(ev.key==='Escape'){ cancelled=true; ta.value=''; ta.blur(); }
   });
-  ta.addEventListener('blur',()=>{
+  ta.addEventListener('blur',async ()=>{
+    if(done) return; done=true;
     const val=ta.value.replace(/\s+$/,'');
     ta.remove();
     if(cancelled||!val) return;
-    const lines=val.split('\n');
-    const lh=S.text.size*1.3;
+    const f=fontStr();
+    // attendre le chargement de la police : mesures et rendu cohérents
+    try{ if(document.fonts&&document.fonts.load) await document.fonts.load(f); }catch(_){}
+    const size=S.text.size, lh=size*1.3;
+    const cx0=p.x+4;                              // aligné sur le padding de l'éditeur
+    const cy0=p.y-size*0.6+3;                     // aligné sur la demi-interligne de l'éditeur
     const tc=mctx; tc.font=f;
     let maxW=40;
+    const lines=val.split('\n');
     for(const l of lines) maxW=Math.max(maxW,tc.measureText(l).width);
-    const bw=maxW+16, bh=lines.length*lh+10;
-    const bx=p.x-4, by=p.y-S.text.size*0.75-4;
-    const col={...S.c1};
+    // région d'historique généreuse (descentes + marges) : aucun résidu à l'annulation
+    const bx=cx0-12, by=cy0-12;
+    const bw=maxW+34, bh=lines.length*lh+size*0.5+24;
     commitPixels(S.active,{x:bx,y:by,w:bw,h:bh},ctx=>{
       ctx.font=f; ctx.fillStyle=css(col); ctx.textBaseline='top';
-      lines.forEach((l,i)=>ctx.fillText(l,p.x+4, p.y-S.text.size*0.75+4+i*lh));
+      lines.forEach((l,i)=>ctx.fillText(l,cx0,cy0+i*lh));
     });
     composite();
   });
@@ -1622,9 +1642,9 @@ const TOOLS=[
   {id:'move',name:'Déplacement',key:'M',ic:ICONS.move,hint:'Glissez pour déplacer le calque actif · <b>maj</b> : pas de 10 px'},
   {id:'select',name:'Sélection',key:'V',ic:ICONS.select,hint:'Glissez pour sélectionner · <b>⌘C / ⌘V</b> pour copier-coller'},
   {id:'pipette',name:'Pipette',key:'I',ic:ICONS.pipette,hint:'Cliquez pour capturer une couleur · <b>Alt+clic</b> → couleur seconde'},
-  {id:'fill',name:'Pot de peinture',key:'G',ic:ICONS.fill,hint:'Cliquez pour remplir une zone · <b>clic droit</b> avec la couleur seconde'},
+  {id:'fill',name:'Pot de peinture',key:'G',ic:ICONS.fill,hint:'Remplit la zone cliquée — <b>limité à la sélection</b> · clic droit : couleur seconde'},
   {id:'gradient',name:'Dégradé',key:'D',ic:ICONS.gradient,hint:'Glissez de la couleur première vers la seconde'},
-  {id:'text',name:'Texte',key:'T',ic:ICONS.text,hint:'Cliquez sur la toile puis saisissez · <b>Échap</b> pour annuler'},
+  {id:'text',name:'Texte',key:'T',ic:ICONS.text,hint:'Cliquez sur la toile puis saisissez · <b>Entrée</b> : nouvelle ligne · <b>Échap</b> : annuler'},
   null,
   {id:'pencil',name:'Crayon',key:'C',ic:ICONS.pencil,hint:'Trait net et précis'},
   {id:'brush',name:'Pinceau',key:'B',ic:ICONS.brush,hint:'Tracé doux avec dureté et lissage réglables'},
