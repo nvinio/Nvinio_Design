@@ -830,7 +830,7 @@ const S = {
   tool:'brush', editingColor:'c1',
   c1:{h:222,s:8,v:12,a:1}, c2:{h:211,s:100,v:89,a:1},
   recent:[],
-  brush:{size:12,opacity:100,hardness:85,smooth:35,pressure:false},
+  brush:{size:12,opacity:100,hardness:85,smooth:15,pressure:false},
   pencil:{size:3,opacity:100},
   eraser:{size:26},
   spray:{size:34,density:45},
@@ -1042,7 +1042,9 @@ function beginStroke(p, btn){
     color:col, eraser:isEraser,
     size: isEraser?S.eraser.size:S.tool==='pencil'?S.pencil.size:S.brush.size,
     opacity: isEraser?100:(S.tool==='pencil'?S.pencil.opacity:S.brush.opacity),
-    hardness: S.brush.hardness, smooth: S.brush.smooth, pressure: S.brush.pressure,
+    hardness: S.brush.hardness,
+    smooth: S.tool==='pencil' ? 0 : S.brush.smooth, // le crayon reste précis, sans latence
+    pressure: S.brush.pressure,
     pr: p.pressure||0,
   };
   stctx.save(); stctx.setTransform(1,0,0,1,0,0); stctx.clearRect(0,0,scratch.width,scratch.height); stctx.restore();
@@ -1405,7 +1407,7 @@ stage.addEventListener('pointermove', e=>{
     const prev=stroke.last;
     const nx=prev.x+(q.x-prev.x)*k, ny=prev.y+(q.y-prev.y)*k;
     const np={x:nx,y:ny,pressure:p.pressure};
-    if(Math.hypot(nx-prev.x,ny-prev.y)>0.35){
+    if(Math.hypot(nx-prev.x,ny-prev.y)>0.12){
       stampAt(prev,np);
       stroke.pts.push(np); stroke.last=np;
       previewStroke();
@@ -1420,6 +1422,10 @@ stage.addEventListener('pointerup', e=>{
     const b=st.bbox, rect={x:Math.max(0,b.x),y:Math.max(0,b.y),w:Math.min(S.W,b.w)-Math.max(0,b.x),h:Math.min(S.H,b.h)-Math.max(0,b.y)};
     if(rect.w>0&&rect.h>0) commitPixels(S.active,rect,ctx=>{ctx.save();ctx.globalCompositeOperation='source-over';ctx.drawImage(strokeCv,rect.x*DPR,rect.y*DPR,rect.w*DPR,rect.h*DPR,rect.x,rect.y,rect.w,rect.h);ctx.restore();});
     stroke=null; composite();
+  } else if(stroke){
+    // rattrapage : dernier segment tracé exactement sous le pointeur de relâche
+    stampAt(stroke.last, snapPt(p));
+    endStroke();
   }
   switch(gesture.kind){
     case 'sel': {
@@ -1458,6 +1464,11 @@ stage.addEventListener('pointerup', e=>{
   gesture.kind=null; gesture.data=null;
 });
 stage.addEventListener('pointerleave', ()=>{ cursorEl.style.display='none'; $('#statusXY').textContent='— , —'; });
+stage.addEventListener('pointercancel', e=>{
+  if(sprayTimer){ clearInterval(sprayTimer); sprayTimer=null; }
+  if(stroke){ try{ stampAt(stroke.last, toDoc(e)); }catch(_){ } endStroke(); }
+  panDrag=null; stage.classList.remove('panning'); gesture.kind=null; gesture.data=null;
+});
 stage.addEventListener('wheel', e=>{
   e.preventDefault();
   const f=Math.exp(-e.deltaY*0.0016);
